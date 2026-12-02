@@ -118,8 +118,13 @@ function next() {
   if (cursor === deck.length) {shuffle(deck); cursor = 0}
   display(deck[cursor++]);
 }
-function display(item) {
+let activeBlob;
+let mediaRequest;
+async function display(item) {
   clearTimeout(timer);
+  mediaRequest?.abort();
+  if (activeBlob) URL.revokeObjectURL(activeBlob);
+  activeBlob = null;
   const version = ++revision;
   current = item;
   const media = document.createElement(item.kind === 'video' ? 'video' : 'img');
@@ -140,11 +145,25 @@ function display(item) {
     timer = setTimeout(advance, 1500);
   };
   el('stage').replaceChildren(media);
-  media.src = '/api/media/' + item.id + (full ? '?quality=100' : '');
+  if (window.staticAlbum) {
+    mediaRequest = new AbortController();
+    try {
+      const blob = await window.staticAlbum.media(item, full, mediaRequest.signal);
+      if (version !== revision) return;
+      activeBlob = URL.createObjectURL(blob);
+      media.src = activeBlob;
+    } catch {
+      if (version === revision) media.onerror();
+      return;
+    }
+  } else {
+    media.src = 'api/media/' + item.id + (full ? '?quality=100' : '');
+  }
   el('status').textContent = item.number + ' / ' + deck.length + ' · ' + (full ? 'Rõ 100%' : 'Mờ 67%');
 }
 function setFull(value) {
   full = value;
+  if (!value) window.staticAlbum?.lock();
   el('quality').setAttribute('aria-pressed', String(full));
   el('quality').textContent = "I'm Fine";
 }
@@ -156,8 +175,10 @@ el('cancel').onclick = () => el('gate').close();
 el('form').onsubmit = async event => {
   event.preventDefault();
   try {
-    const r = await fetch('/api/show/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:el('password').value})});
-    if (!r.ok) {el('error').textContent = 'Mật khẩu chưa đúng.'; return}
+    const password = el('password').value;
+    const accepted = window.staticAlbum ? await window.staticAlbum.unlock(password) :
+      (await fetch('api/show/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})})).ok;
+    if (!accepted) {el('error').textContent = 'Mật khẩu chưa đúng.'; return}
     el('gate').close(); el('password').value = ''; setFull(true); if (current) display(current);
   } catch {el('error').textContent = 'Chưa kết nối được máy chủ.'}
 };
@@ -180,8 +201,18 @@ startMusic();
 document.querySelector('main').oncontextmenu = e => e.preventDefault();
 document.querySelector('main').ondragstart = e => e.preventDefault();
 (async () => {
-  const r = await fetch('/api/album');
-  deck = shuffle((await r.json()).items.map((item,i) => ({...item,number:i+1})));
+  if (window.staticAlbum && !window.crypto?.subtle) {
+    el('status').textContent = 'Vui lòng mở album qua HTTPS.';
+    return;
+  }
+  const r = await fetch(window.staticAlbum ? 'album.json' : 'api/album');
+  if (!r.ok || (!window.staticAlbum && !r.headers.get('Content-Type')?.includes('application/json'))) {
+    el('status').textContent = 'Host chưa trả được danh sách album (api/album, HTTP ' + r.status + ').';
+    return;
+  }
+  const album = await r.json();
+  if (window.staticAlbum) await window.staticAlbum.init(album);
+  deck = shuffle(album.items.map((item,i) => ({...item,number:i+1})));
   if (!deck.length) {el('status').textContent='Album trống'; return}
   tiles = deck.map(item => {
     const button = document.createElement('button'), image = new Image();
