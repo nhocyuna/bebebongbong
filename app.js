@@ -29,7 +29,7 @@ function scatter() {
   function exchange() {
     if (document.hidden) return;
     const {width, height} = el('cloud').getBoundingClientRect();
-    const pairs = innerWidth < 700 ? 6 : 12;
+    const pairs = innerWidth < 700 ? 2 : 3;
     if (queue.length < 2) queue = shuffle(anchors.slice());
     for (let n = 0; n < pairs && queue.length >= 2; n++) {
       const available = queue.filter(edge);
@@ -214,11 +214,20 @@ document.querySelector('main').ondragstart = e => e.preventDefault();
   if (window.staticAlbum) await window.staticAlbum.init(album);
   deck = shuffle(album.items.map((item,i) => ({...item,number:i+1})));
   if (!deck.length) {el('status').textContent='Album trống'; return}
-  tiles = deck.map(item => {
+  const waiting = deck.slice(20);
+  tiles = deck.slice(0, 20).map(item => {
     const button = document.createElement('button'), image = new Image();
     image.alt=''; button.className='tile'; button.append(image);
     setTile(button,item); button.onclick = () => display(button.item); el('cloud').append(button); return button;
   });
+  let replacement = 0;
+  if (waiting.length) setInterval(() => {
+    if (document.hidden) return;
+    const button = tiles[replacement++ % tiles.length];
+    const upcoming = waiting.shift();
+    waiting.push(button.item);
+    setTile(button, upcoming);
+  }, 3500);
   scatter(); startMist(); next();
 })().catch(() => {el('status').textContent='Không tải được album.'});
 

@@ -104,3 +104,6 @@ main::after {
     radial-gradient(ellipse at 66% 61%,#add1df99,transparent 52%);
 }
 @media(max-width:600px){.exchange-wisp{width:19vw;height:14%}}
+
+.tile,.exchange-wisp {width:clamp(130px,20vw,320px);height:32%}
+@media(max-width:600px){.tile,.exchange-wisp{width:36vw;height:24%}}
