@@ -7,6 +7,38 @@ from zoneinfo import ZoneInfo
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import hashlib, hmac, json, mimetypes, os, secrets, sqlite3
 import re
+from io import BytesIO
+from functools import lru_cache
+from urllib.parse import parse_qs
+from PIL import Image, ImageFilter, ImageOps
+import time
+
+SHOW_SALT = bytes.fromhex('cc6eff9f800a92647c505383e12340ca')
+SHOW_HASH = bytes.fromhex('5a2cebeb2257a55e9862427acad6ed03a2f4bd4b17dea82855bb8b254e5d2801')
+SESSION_KEY = secrets.token_bytes(32)
+
+def signature(expiry):
+    return hmac.new(SESSION_KEY, expiry.encode(), 'sha256').hexdigest()
+
+def unlocked(cookie):
+    match = re.search(r'(?:^|;\s*)show_access=(\d{1,12})\.([a-f0-9]{64})(?:;|$)', cookie)
+    return bool(match and int(match[1]) > time.time() and hmac.compare_digest(match[2], signature(match[1])))
+
+@lru_cache(maxsize=16)
+def show_copy(ident, kind):
+    video = kind == 'video'
+    suffix = '.blur67.enc' if video else '.enc'
+    aad = ident + ':blur67' if video else ident
+    packed = (VAULT / (ident + suffix)).read_bytes()
+    data = AESGCM(KEY_FILE.read_bytes()).decrypt(packed[:12], packed[12:], aad.encode())
+    if video:
+        return data
+    with Image.open(BytesIO(data)) as source:
+        frame = ImageOps.exif_transpose(source).convert('RGB')
+        frame.thumbnail((640, 640))
+        output = BytesIO()
+        frame.filter(ImageFilter.GaussianBlur(max(frame.size) / 90)).save(output, 'JPEG', quality=80)
+        return output.getvalue()
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('MEMORY_DATA_DIR', r'C:\Users\nhocy\OneDrive\Desktop\Bằng\HH\all'))
@@ -98,6 +130,35 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b'{}')
     def do_GET(self):
         path = urlsplit(self.path).path; ip = self.ip(); agent = self.headers.get('User-Agent','')
+        if path == '/api/album':
+            items=[{'id':x['id'],'kind':x['kind'],'preview':'/previews/'+x['preview']} for x in catalog()]
+            self.json(200,{'items':items}); log(ip,'GET',path,agent,'album'); return
+        if path.startswith('/api/media/'):
+            ident=path.rsplit('/',1)[-1]
+            item=next((x for x in catalog() if x['id']==ident),None)
+            if not item: self.json(404,{'error':'missing'}); return
+            full = parse_qs(urlsplit(self.path).query).get('quality') == ['100']
+            if full and not unlocked(self.headers.get('Cookie','')):
+                self.json(403,{'error':'password'}); return
+            mime = item['mime']
+            try:
+                if full:
+                    payload=(VAULT/(ident+'.enc')).read_bytes()
+                    plain=AESGCM(KEY_FILE.read_bytes()).decrypt(payload[:12],payload[12:],ident.encode())
+                else:
+                    plain=show_copy(ident,item['kind'])
+                    mime='video/mp4' if item['kind']=='video' else 'image/jpeg'
+            except (OSError,ValueError): self.json(500,{'error':'media'}); return
+            size=len(plain); range_header=self.headers.get('Range','')
+            match=re.fullmatch(r'bytes=(\d*)-(\d*)',range_header) if range_header else None
+            if match:
+                start=int(match.group(1)) if match.group(1) else max(0,size-int(match.group(2)))
+                end=int(match.group(2)) if match.group(2) and match.group(1) else size-1
+                if start>=size or end<start: self.json(416,{'error':'range'}); return
+                end=min(end,size-1)
+                self.send_bytes(206,plain[start:end+1],mime,{'Accept-Ranges':'bytes','Content-Range':f'bytes {start}-{end}/{size}','Content-Disposition':'inline'})
+            else: self.send_bytes(200,plain,mime,{'Accept-Ranges':'bytes','Content-Disposition':'inline'})
+            log(ip,'GET','/api/media/'+ident,agent,'view'); return
         if path == '/music.mp3':
             source=ROOT/'Data'/'Music.mp3'
             if not source.is_file(): self.json(404,{'error':'missing_music'}); return
@@ -135,7 +196,17 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path; ip = self.ip(); agent = self.headers.get('User-Agent','')
         try: body = self.get_body()
         except (ValueError,json.JSONDecodeError): self.json(400,{'error':'request'}); return
+        if path == '/api/show/unlock':
+            candidate = str(body.get('password','')).encode()
+            digest = hashlib.pbkdf2_hmac('sha256',candidate,SHOW_SALT,600000)
+            if not hmac.compare_digest(digest,SHOW_HASH):
+                self.json(403,{'error':'password'}); return
+            expiry = str(int(time.time()) + 3600)
+            self.send_bytes(200,b'{}','application/json',{'Set-Cookie':
+                f'show_access={expiry}.{signature(expiry)}; Path=/api/media; HttpOnly; SameSite=Strict; Max-Age=3600'})
+            return
         if path == '/api/open':
+            self.json(410,{'error':'album_mode'}); log(ip,'POST',path,agent,'disabled'); return
             ident = str(body.get('id',''))
             with db_open() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -167,6 +238,27 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200,{'ok':True}); log(ip,'POST',path,agent,'reset'); return
         self.json(404,{'error':'not_found'}); log(ip,'POST',path,agent,'404')
 
-if __name__=='__main__':
-    initialize(); print(f'Memory game: http://{HOST}:{PORT}/',flush=True)
-    ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()
+def open_when_ready(url):
+    import webbrowser
+    from urllib.request import urlopen
+    try:
+        with urlopen(url + 'api/album', timeout=30) as response:
+            items = json.load(response)['items']
+        if not isinstance(items, list):
+            raise ValueError('Invalid album')
+    except (OSError, ValueError, KeyError) as exc:
+        print(f'Album readiness check failed: {exc}', flush=True)
+        return
+    webbrowser.open(url)
+
+
+if __name__ == '__main__':
+    import sys
+    from threading import Thread
+    initialize()
+    with ThreadingHTTPServer((HOST, PORT), Handler) as http:
+        url = f'http://{HOST}:{http.server_port}/'
+        print(f'+Pass: {url}', flush=True)
+        if '--open-browser' in sys.argv:
+            Thread(target=open_when_ready, args=(url,), daemon=True).start()
+        http.serve_forever()

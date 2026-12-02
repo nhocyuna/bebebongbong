@@ -14,8 +14,7 @@ if errorlevel 1 (
 
 echo Dang mo trang ky niem tai http://127.0.0.1:8765/
 echo Dong cua so nay de dung may chu.
-start "" "http://127.0.0.1:8765/"
-python server.py
+python server.py --open-browser
 if errorlevel 1 (
   echo May chu khong khoi dong duoc. Co the cong 8765 dang duoc su dung.
   pause

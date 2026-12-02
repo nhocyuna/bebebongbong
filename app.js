@@ -1,76 +1,193 @@
-const cardsNode=document.getElementById('cards');
-const notice=document.getElementById('gameNotice');
-const reveal=document.getElementById('reveal');
-const revealMedia=document.getElementById('revealMedia');
-const caption=document.getElementById('revealCaption');
-let cards=[],page=0,busy=false,remaining=0,visitorRemaining=0,isOpen=false;
-const missedIds=new Set();
-let transientNotice='';
-function pageSize(){return matchMedia('(max-width:800px)').matches?6:12}
-function notify(message){transientNotice=message;notice.textContent=message}
-function sortedCards(){return [...cards].sort((a,b)=>
-  (a.locked?2:missedIds.has(a.id)?1:0)-(b.locked?2:missedIds.has(b.id)?1:0))}
-function render(){
-  const list=sortedCards(),size=pageSize(),pages=Math.max(1,Math.ceil(list.length/size));
-  page=Math.min(page,pages-1);cardsNode.replaceChildren();
-  list.slice(page*size,(page+1)*size).forEach(item=>{
-    const button=document.createElement('button');button.type='button';
-    button.className='card'+(item.locked?' locked':'');
-    button.disabled=item.locked||!isOpen||remaining<=0||visitorRemaining<=0||busy;
-    const image=document.createElement('img');image.src=item.preview;image.alt='Ảnh xem trước được làm mờ';image.loading='lazy';
-    const title=document.createElement('strong');title.textContent='Mảnh '+String(cards.indexOf(item)+1).padStart(3,'0');
-    const rate=document.createElement('span');rate.textContent=item.locked?'Đã xem · chờ admin reset':'Cơ hội '+item.rate+'%';
-    button.append(image,title,rate);button.onclick=()=>openCard(item);cardsNode.append(button);
+const el = id => document.getElementById(id);
+let deck = [], cursor = 0, current, timer, revision = 0, full = false;
+let tiles = [];
+function shuffle(list) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+function scatter() {
+  const anchors = tiles.map(button => {
+    const x = -4 + Math.random() * 101;
+    const y = -5 + Math.random() * 99;
+    button.style.left = x + '%';
+    button.style.top = y + '%';
+    button.style.rotate = (Math.random() * 38 - 19) + 'deg';
+    const direction = Math.random() * Math.PI * 2;
+    const radius = 12 + Math.random() * 18;
+    button.style.setProperty('--drift-x', (Math.cos(direction) * radius).toFixed(1) + 'px');
+    button.style.setProperty('--drift-y', (Math.sin(direction) * radius).toFixed(1) + 'px');
+    button.style.setProperty('--drift-period', (11 + Math.random() * 10).toFixed(1) + 's');
+    button.style.setProperty('--drift-phase', -(Math.random() * 40) + 's');
+    return {x, y, button};
   });
-  document.getElementById('pageLabel').textContent=(page+1)+' / '+pages;
-  document.getElementById('prevPage').disabled=page===0;
-  document.getElementById('nextPage').disabled=page>=pages-1;
+  if (anchors.length < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const edge = p => p.x < 10 || p.x > 81 || p.y < 7 || p.y > 76;
+  let queue = [];
+  function exchange() {
+    if (document.hidden) return;
+    const {width, height} = el('cloud').getBoundingClientRect();
+    const pairs = innerWidth < 700 ? 6 : 12;
+    if (queue.length < 2) queue = shuffle(anchors.slice());
+    for (let n = 0; n < pairs && queue.length >= 2; n++) {
+      const available = queue.filter(edge);
+      const a = n === 0 && available.length ? available[0] : queue[queue.length - 1];
+      queue.splice(queue.indexOf(a), 1);
+      const distance = b => ((a.x - b.x) * width) ** 2 + ((a.y - b.y) * height) ** 2;
+      const targetDistance = (Math.min(width, height) * .24) ** 2;
+      const score = p => Math.abs(distance(p) - targetDistance);
+      const b = queue.reduce((best, p) => score(p) < score(best) ? p : best);
+      queue.splice(queue.indexOf(b), 1);
+      const phase = -n * 1300 / pairs;
+      for (const [from, to] of [[a, b], [b, a]]) {
+        const button = from.button;
+        button.style.left = to.x + '%';
+        button.style.top = to.y + '%';
+        const dx = (from.x - to.x) * width / 100;
+        const dy = (from.y - to.y) * height / 100;
+        const origin = dx + 'px ' + dy + 'px';
+        button.animate([
+          {offset: 0, translate: origin, opacity: 1},
+          {offset: .18, translate: (dx + 3) + 'px ' + (dy - 4) + 'px', opacity: 1},
+          {offset: .43, translate: (dx * .75) + 'px ' + (dy * .75 - 6) + 'px', opacity: 0},
+          {offset: .56, translate: (dx * .25) + 'px ' + (dy * .25 - 6) + 'px', opacity: 0},
+          {offset: .85, translate: '2px -3px', opacity: .92},
+          {offset: 1, translate: '0px 0px', opacity: 1}
+        ], {duration: 14500, delay: phase, easing: 'ease-in-out'});
+        // This wisp stays visible while the photograph itself disappears.
+        const wisp = document.createElement('i');
+        wisp.className = 'exchange-wisp';
+        wisp.setAttribute('aria-hidden', 'true');
+        wisp.style.left = button.style.left;
+        wisp.style.top = button.style.top;
+        el('cloud').append(wisp);
+        const drift = wisp.animate([
+          {offset: 0, transform: 'translate(' + dx + 'px,' + dy + 'px) scale(.65)', opacity: 0},
+          {offset: .32, transform: 'translate(' + dx * .87 + 'px,' + (dy * .87 - 5) + 'px) scale(1.12)', opacity: .78},
+          {offset: .58, transform: 'translate(' + dx * .3 + 'px,' + (dy * .3 - 12) + 'px) scale(1.3)', opacity: .46},
+          {offset: .76, transform: 'translate(0,0) scale(1.05)', opacity: .85},
+          {offset: 1, transform: 'translate(3px,-10px) scale(1.35)', opacity: 0}
+        ], {duration: 14500, delay: phase, easing: 'ease-in-out'});
+        drift.onfinish = () => wisp.remove();
+        button.classList.add('exchanging');
+        setTimeout(() => button.classList.remove('exchanging'), 14500);
+      }
+      [a.button, b.button] = [b.button, a.button];
+    }
+  }
+  requestAnimationFrame(() => {exchange(); setInterval(exchange, 14500)});
 }
-async function refresh(){
-  try{
-    const response=await fetch('/api/status',{cache:'no-store'});if(!response.ok)throw Error('Mất kết nối');
-    const data=await response.json();cards=data.cards;remaining=data.remainingToday;
-    visitorRemaining=data.remainingVisitor;isOpen=data.open;
-    document.getElementById('spentCount').textContent=data.spentCount+' / '+data.total+' đã mở';
-    document.getElementById('remainingToday').textContent=remaining+' lượt chung hôm nay';
-    document.getElementById('visitorRemaining').textContent=visitorRemaining+' / 189 lượt còn lại';
-    if(!isOpen)notice.textContent='Đang tạm nghỉ. Mở lại lúc 07:00 giờ Việt Nam.';
-    else if(remaining<=0||visitorRemaining<=0)notice.textContent='Đã hết lượt hôm nay. Lượt mới bắt đầu lúc 07:00.';
-    else if(!transientNotice)notice.textContent='Chọn một ảnh mờ để thử vận may.';
-    render();
-  }catch(error){notice.textContent='Không kết nối được với máy chủ.'}
+function startMist() {
+  const mist = document.createElement('div');
+  mist.className = 'mist';
+  mist.setAttribute('aria-hidden', 'true');
+  el('cloud').before(mist);
+  const layers = [0, 1].map(() => {
+    const layer = document.createElement('canvas');
+    layer.width = 96; layer.height = 64;
+    layer.className = 'mist-layer';
+    mist.append(layer);
+    return layer;
+  });
+  let activeLayer = 0;
+  function blend() {
+    const layer = layers[activeLayer];
+    if (document.hidden) return;
+    const loaded = tiles.map(tile => tile.firstChild).filter(img => img.complete && img.naturalWidth);
+    if (!loaded.length) {setTimeout(blend, 1200); return}
+    const ctx = layer.getContext('2d');
+    for (let i = 0; i < 6; i++) {
+      const img = loaded[Math.floor(Math.random() * loaded.length)];
+      ctx.drawImage(img, i % 3 * 32, Math.floor(i / 3) * 32, 32, 32);
+    }
+    layer.style.opacity = '1';
+    layers[1 - activeLayer].style.opacity = '0';
+    activeLayer = 1 - activeLayer;
+  }
+  blend();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(blend, 18000);
 }
-async function openCard(item){
-  if(busy||item.locked||!isOpen||remaining<=0||visitorRemaining<=0)return;
-  busy=true;render();notify('Đang thử mở mảnh ký ức...');
-  try{
-    const response=await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id}),cache:'no-store'});
-    if(!response.ok){const result=await response.json();
-      if(result.error==='spent')notify('Ảnh này đã được xem và bị khóa.');
-      else if(result.error==='limit')notify('Đã hết lượt mở khả dụng.');
-      else notify('Hiện không thể mở ảnh này.');return;}
-    if(response.headers.get('X-Memory-Opened')!=='yes'){
-      await response.json();missedIds.add(item.id);notify('May mắn của bạn không đủ.');return;}
-    const blob=await response.blob(),url=URL.createObjectURL(blob);
-    const media=document.createElement(blob.type.startsWith('video/')?'video':'img');media.src=url;
-    if(media.tagName==='VIDEO'){media.autoplay=true;media.muted=true;media.playsInline=true;media.loop=true}
-    revealMedia.replaceChildren(media);caption.textContent='MẢNH KÝ ỨC · '+item.rate+'% · CHỈ MỘT LẦN';reveal.hidden=false;
-    item.locked=true;render();
-    await new Promise(resolve=>setTimeout(resolve,4000));
-    reveal.hidden=true;media.pause?.();revealMedia.replaceChildren();URL.revokeObjectURL(url);
-    transientNotice='';
-  }catch(error){notify('Có lỗi kết nối. Hãy kiểm tra lại trạng thái.');}
-  finally{busy=false;await refresh()}
+function setTile(button, item) {
+  button.item = item;
+  button.firstChild.src = item.preview;
+  button.setAttribute('aria-label', 'Chiếu ' + (item.kind === 'video' ? 'video ' : 'ảnh ') + item.number);
 }
-document.getElementById('prevPage').onclick=()=>{page--;render()};
-document.getElementById('nextPage').onclick=()=>{page++;render()};
-addEventListener('resize',render);refresh();setInterval(()=>{if(!busy)refresh()},30000);
-const music=document.getElementById('backgroundMusic');
-const musicToggle=document.getElementById('musicToggle');
-music.volume=.42;
-musicToggle.onclick=async()=>{
-  if(music.paused){
-    try{await music.play();musicToggle.textContent='♫ Tắt nhạc';musicToggle.setAttribute('aria-label','Tắt nhạc')}
-    catch(error){notify('Chạm lại để phát nhạc trên điện thoại.')}
-  }else{music.pause();musicToggle.textContent='♫ Bật nhạc';musicToggle.setAttribute('aria-label','Phát nhạc')}
+function next() {
+  if (cursor === deck.length) {shuffle(deck); cursor = 0}
+  display(deck[cursor++]);
+}
+function display(item) {
+  clearTimeout(timer);
+  const version = ++revision;
+  current = item;
+  const media = document.createElement(item.kind === 'video' ? 'video' : 'img');
+  const advance = () => { if (version === revision) next() };
+  media.draggable = false;
+  if (item.kind === 'video') {
+    media.muted = true; media.playsInline = true; media.autoplay = true;
+    media.disablePictureInPicture = true;
+    media.onended = advance;
+  } else {
+    media.alt = 'Ảnh ' + item.number;
+    media.onload = () => {if (version === revision) timer = setTimeout(advance, 4000)};
+  }
+  media.onerror = () => {
+    if (version !== revision) return;
+    if (full) {setFull(false); display(item); return}
+    el('status').textContent = 'Không tải được mục này';
+    timer = setTimeout(advance, 1500);
+  };
+  el('stage').replaceChildren(media);
+  media.src = '/api/media/' + item.id + (full ? '?quality=100' : '');
+  el('status').textContent = item.number + ' / ' + deck.length + ' · ' + (full ? 'Rõ 100%' : 'Mờ 67%');
+}
+function setFull(value) {
+  full = value;
+  el('quality').setAttribute('aria-pressed', String(full));
+  el('quality').textContent = "I'm Fine";
+}
+el('quality').onclick = () => {
+  if (full) {setFull(false); if(current) display(current); return}
+  el('error').textContent = ''; el('password').value = ''; el('gate').showModal(); el('password').focus();
 };
+el('cancel').onclick = () => el('gate').close();
+el('form').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    const r = await fetch('/api/show/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:el('password').value})});
+    if (!r.ok) {el('error').textContent = 'Mật khẩu chưa đúng.'; return}
+    el('gate').close(); el('password').value = ''; setFull(true); if (current) display(current);
+  } catch {el('error').textContent = 'Chưa kết nối được máy chủ.'}
+};
+const audio = el('audio'), musicButton = el('music');
+audio.volume = .42;
+let autoMusic = true;
+function startMusic() { return audio.play().catch(() => {}); }
+function retryMusic(event) {
+  if (autoMusic && audio.paused && !musicButton.contains(event.target)) startMusic();
+}
+document.addEventListener('click', retryMusic);
+document.addEventListener('keydown', retryMusic);
+audio.onplaying = () => {autoMusic = false; musicButton.textContent = '♫ Tắt nhạc'};
+audio.onpause = () => {musicButton.textContent = '♫ Bật nhạc'};
+musicButton.onclick = () => {
+  autoMusic = false;
+  if (audio.paused) startMusic(); else audio.pause();
+};
+startMusic();
+document.querySelector('main').oncontextmenu = e => e.preventDefault();
+document.querySelector('main').ondragstart = e => e.preventDefault();
+(async () => {
+  const r = await fetch('/api/album');
+  deck = shuffle((await r.json()).items.map((item,i) => ({...item,number:i+1})));
+  if (!deck.length) {el('status').textContent='Album trống'; return}
+  tiles = deck.map(item => {
+    const button = document.createElement('button'), image = new Image();
+    image.alt=''; button.className='tile'; button.append(image);
+    setTile(button,item); button.onclick = () => display(button.item); el('cloud').append(button); return button;
+  });
+  scatter(); startMist(); next();
+})().catch(() => {el('status').textContent='Không tải được album.'});
+
